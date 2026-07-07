@@ -1,0 +1,52 @@
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Outfit", var(--font-sans);
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Custom Scrollbars for Multi-column Horizontal deck */
+#columns-horizontal-scroll-container::-webkit-scrollbar {
+  height: 6px;
+}
+
+#columns-horizontal-scroll-container::-webkit-scrollbar-track {
+  background: rgba(241, 245, 249, 0.5); /* slate-100 */
+}
+
+#columns-horizontal-scroll-container::-webkit-scrollbar-thumb {
+  background: rgba(249, 115, 22, 0.2); /* orange-500/20 */
+  border-radius: 9999px;
+}
+
+#columns-horizontal-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: rgba(249, 115, 22, 0.5); /* orange-500/50 */
+}
+
+/* Post HTML safe renderer style overrides */
+.post-content p {
+  margin-bottom: 0.5rem;
+}
+.post-content p:last-child {
+  margin-bottom: 0;
+}
+
+.post-content a {
+  color: #ea580c; /* orange-600 */
+  font-weight: 600;
+  text-decoration-line: none;
+}
+
+.post-content a:hover {
+  text-decoration-line: underline;
+}
+
+/* Animation smoothing for React */
+body {
+  overflow-y: scroll;
+  background-color: #f8fafc; /* slate-50 */
+  color: #0f172a; /* slate-900 */
+}
+

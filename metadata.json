@@ -1,0 +1,6 @@
+{
+  "name": "AstroDeck",
+  "description": "우주선처럼 빠르고 안전한 연합우주 다중 계정 통합 관제 및 동시 배포 센터",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
