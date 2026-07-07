@@ -45,7 +45,45 @@ function cleanInstanceUrl(url: string): string {
 // Utility to get the base URL of this application deployment
 function getBaseUrl(req: express.Request): string {
   const proto = (req.headers["x-forwarded-proto"] as string) || (req.secure ? "https" : "http");
-  const host = (req.headers["x-forwarded-host"] as string) || req.get("host");
+  let host = req.get("host") || "";
+  const forwardedHost = req.headers["x-forwarded-host"] as string;
+  
+  // If the app is run inside the AI Studio environment, the x-forwarded-host might point to the parent Google/AI Studio domains.
+  // We MUST ignore these to ensure that OAuth redirects go directly to our Cloud Run (.run.app) or local container.
+  if (forwardedHost && 
+      !forwardedHost.includes("google.com") && 
+      !forwardedHost.includes("aistudio") && 
+      !forwardedHost.includes("googleusercontent.com")) {
+    host = forwardedHost;
+  }
+  
+  // Also check if the primary host is a google domain, and attempt to resolve it using referer or origin
+  if (host.includes("google.com") || host.includes("aistudio") || host.includes("googleusercontent.com")) {
+    const referer = req.headers.referer;
+    if (referer) {
+      try {
+        const refUrl = new URL(referer);
+        if (!refUrl.hostname.includes("google.com") && 
+            !refUrl.hostname.includes("aistudio") && 
+            !refUrl.hostname.includes("googleusercontent.com")) {
+          host = refUrl.host;
+        }
+      } catch (e) {}
+    }
+    
+    const origin = req.headers.origin;
+    if (origin && (host.includes("google.com") || host.includes("aistudio") || host.includes("googleusercontent.com"))) {
+      try {
+        const originUrl = new URL(origin);
+        if (!originUrl.hostname.includes("google.com") && 
+            !originUrl.hostname.includes("aistudio") && 
+            !originUrl.hostname.includes("googleusercontent.com")) {
+          host = originUrl.host;
+        }
+      } catch (e) {}
+    }
+  }
+  
   return `${proto}://${host}`;
 }
 
@@ -64,11 +102,16 @@ app.get("/api/auth/:platform/start", async (req, res, next) => {
     }
 
     const instance = cleanInstanceUrl(instanceQuery);
-    const baseUrl = getBaseUrl(req);
+    
+    // Support frontend-supplied baseUrl
+    const baseUrlQuery = req.query.baseUrl as string;
+    const baseUrl = baseUrlQuery ? decodeURIComponent(baseUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
     const redirectUri = `${baseUrl}/api/callback/mastodon`;
 
-    // Retrieve or register dynamic application credentials
-    let client = mastodonApps[instance];
+    // Retrieve or register dynamic application credentials (keyed by instance and baseUrl to support multiple environments)
+    const appKey = `${instance}:${baseUrl}`;
+    let client = mastodonApps[appKey] || mastodonApps[instance];
+    
     if (!client) {
       const registerRes = await fetch(`${instance}/api/v1/apps`, {
         method: "POST",
@@ -76,7 +119,7 @@ app.get("/api/auth/:platform/start", async (req, res, next) => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          client_name: "PubDeck",
+          client_name: "AstroDeck",
           redirect_uris: redirectUri,
           scopes: "read write follow",
           website: baseUrl,
@@ -93,12 +136,12 @@ app.get("/api/auth/:platform/start", async (req, res, next) => {
         client_id: clientData.client_id,
         client_secret: clientData.client_secret,
       };
-      mastodonApps[instance] = client;
+      mastodonApps[appKey] = client;
       saveMastodonApps();
     }
 
-    // State encodes the target instance and platform so we know where to complete the callback
-    const state = encodeURIComponent(JSON.stringify({ instance, type: platform }));
+    // State encodes the target instance, platform, and baseUrl so we know where to complete the callback
+    const state = encodeURIComponent(JSON.stringify({ instance, type: platform, baseUrl }));
     const authUrl = `${instance}/oauth/authorize?client_id=${client.client_id}&redirect_uri=${encodeURIComponent(
       redirectUri
     )}&response_type=code&scope=read+write+follow&state=${state}`;
@@ -121,17 +164,19 @@ app.get("/api/callback/mastodon", async (req, res) => {
       return;
     }
 
-    const state = JSON.parse(decodeURIComponent(stateStr)) as { instance: string; type?: string };
+    const state = JSON.parse(decodeURIComponent(stateStr)) as { instance: string; type?: string; baseUrl?: string };
     const instance = cleanInstanceUrl(state.instance);
     const type = state.type || "mastodon";
-    const client = mastodonApps[instance];
+    const baseUrl = state.baseUrl || getBaseUrl(req);
+    
+    const appKey = `${instance}:${baseUrl}`;
+    const client = mastodonApps[appKey] || mastodonApps[instance];
 
     if (!client) {
       res.status(400).send(`No application registered for instance ${instance}`);
       return;
     }
 
-    const baseUrl = getBaseUrl(req);
     const redirectUri = `${baseUrl}/api/callback/mastodon`;
 
     // Exchange authorization code for access token
@@ -182,16 +227,78 @@ app.get("/api/callback/mastodon", async (req, res) => {
       acct = `${acct}@${hostName}`;
     }
 
-    // Redirect the user back to the frontend with the login parameters in query variables
-    const returnUrl = `${baseUrl}/?login_success=true&type=${type}&instance=${encodeURIComponent(
-      instance
-    )}&token=${encodeURIComponent(accessToken)}&username=${encodeURIComponent(
-      userData.username
-    )}&displayName=${encodeURIComponent(userData.display_name || userData.username)}&avatarUrl=${encodeURIComponent(
-      userData.avatar
-    )}&acct=${encodeURIComponent(acct)}`;
-
-    res.redirect(returnUrl);
+    // Redirect the user back to the frontend with the login parameters in query variables or postMessage
+    res.send(`
+      <html>
+        <head>
+          <title>AstroDeck 인증 완료</title>
+          <style>
+            body {
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              height: 100vh;
+              margin: 0;
+              background-color: #f8fafc;
+              color: #334155;
+            }
+            .card {
+              background: white;
+              padding: 24px;
+              border-radius: 16px;
+              box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1);
+              text-align: center;
+              max-width: 320px;
+            }
+            .spinner {
+              border: 3px solid #f3f3f3;
+              border-top: 3px solid #f97316;
+              border-radius: 50%;
+              width: 30px;
+              height: 30px;
+              animation: spin 1s linear infinite;
+              margin: 0 auto 16px auto;
+            }
+            @keyframes spin {
+              0% { transform: rotate(0deg); }
+              100% { transform: rotate(360deg); }
+            }
+            h3 { margin: 0 0 8px 0; color: #0f172a; }
+            p { margin: 0; font-size: 14px; color: #64748b; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="spinner"></div>
+            <h3>인증 성공!</h3>
+            <p>AstroDeck에 계정을 연결하고 있습니다. 잠시만 기다려주세요...</p>
+          </div>
+          <script>
+            const authData = {
+              type: 'OAUTH_AUTH_SUCCESS',
+              login_success: 'true',
+              type_param: '${type}',
+              instance: '${instance}',
+              token: '${accessToken}',
+              username: '${userData.username}',
+              displayName: '${userData.display_name || userData.username}',
+              avatarUrl: '${userData.avatar}',
+              acct: '${acct}'
+            };
+            if (window.opener) {
+              window.opener.postMessage(authData, '*');
+              setTimeout(() => {
+                window.close();
+              }, 800);
+            } else {
+              const returnUrl = "${baseUrl}/?login_success=true&type=${type}&instance=" + encodeURIComponent("${instance}") + "&token=" + encodeURIComponent("${accessToken}") + "&username=" + encodeURIComponent("${userData.username}") + "&displayName=" + encodeURIComponent("${userData.display_name || userData.username}") + "&avatarUrl=" + encodeURIComponent("${userData.avatar}") + "&acct=" + encodeURIComponent("${acct}");
+              window.location.href = returnUrl;
+            }
+          </script>
+        </body>
+      </html>
+    `);
   } catch (error: any) {
     console.error("Mastodon family callback error:", error);
     res.status(500).send(`Authentication failed: ${error.message}`);
@@ -213,15 +320,18 @@ app.get("/api/auth/:platform/start", (req, res, next) => {
     }
 
     const instance = cleanInstanceUrl(instanceQuery);
-    const baseUrl = getBaseUrl(req);
+    
+    // Support frontend-supplied baseUrl
+    const baseUrlQuery = req.query.baseUrl as string;
+    const baseUrl = baseUrlQuery ? decodeURIComponent(baseUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
     const sessionId = Math.random().toString(36).substring(2, 15);
 
-    // Build call back query params containing instance details and type
+    // Build call back query params containing instance details, type, and baseUrl
     const callbackUrl = `${baseUrl}/api/callback/misskey?instance=${encodeURIComponent(
       instance
-    )}&session=${sessionId}&type=${platform}`;
+    )}&session=${sessionId}&type=${platform}&baseUrl=${encodeURIComponent(baseUrl)}`;
 
-    const authUrl = `${instance}/miauth/${sessionId}?name=PubDeck&permission=read:account,write:notes,drive&callback=${encodeURIComponent(
+    const authUrl = `${instance}/miauth/${sessionId}?name=AstroDeck&permission=read:account,write:notes,drive&callback=${encodeURIComponent(
       callbackUrl
     )}`;
 
@@ -245,7 +355,10 @@ app.get("/api/callback/misskey", async (req, res) => {
     }
 
     const instance = cleanInstanceUrl(instanceQuery);
-    const baseUrl = getBaseUrl(req);
+    
+    // Support frontend-supplied baseUrl in callback
+    const baseUrlQuery = req.query.baseUrl as string;
+    const baseUrl = baseUrlQuery ? decodeURIComponent(baseUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
 
     // Check with the instance to retrieve the authorized token
     const checkRes = await fetch(`${instance}/api/miauth/${session}/check`, {
@@ -280,15 +393,78 @@ app.get("/api/callback/misskey", async (req, res) => {
     const hostName = new URL(instance).hostname;
     const acct = `${user.username}@${hostName}`;
 
-    const returnUrl = `${baseUrl}/?login_success=true&type=${type}&instance=${encodeURIComponent(
-      instance
-    )}&token=${encodeURIComponent(checkData.token)}&username=${encodeURIComponent(
-      user.username
-    )}&displayName=${encodeURIComponent(user.name || user.username)}&avatarUrl=${encodeURIComponent(
-      user.avatarUrl
-    )}&acct=${encodeURIComponent(acct)}`;
-
-    res.redirect(returnUrl);
+    // Redirect the user back to the frontend with the login parameters in query variables or postMessage
+    res.send(`
+      <html>
+        <head>
+          <title>AstroDeck 인증 완료</title>
+          <style>
+            body {
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              height: 100vh;
+              margin: 0;
+              background-color: #f8fafc;
+              color: #334155;
+            }
+            .card {
+              background: white;
+              padding: 24px;
+              border-radius: 16px;
+              box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1);
+              text-align: center;
+              max-width: 320px;
+            }
+            .spinner {
+              border: 3px solid #f3f3f3;
+              border-top: 3px solid #f97316;
+              border-radius: 50%;
+              width: 30px;
+              height: 30px;
+              animation: spin 1s linear infinite;
+              margin: 0 auto 16px auto;
+            }
+            @keyframes spin {
+              0% { transform: rotate(0deg); }
+              100% { transform: rotate(360deg); }
+            }
+            h3 { margin: 0 0 8px 0; color: #0f172a; }
+            p { margin: 0; font-size: 14px; color: #64748b; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="spinner"></div>
+            <h3>인증 성공!</h3>
+            <p>AstroDeck에 계정을 연결하고 있습니다. 잠시만 기다려주세요...</p>
+          </div>
+          <script>
+            const authData = {
+              type: 'OAUTH_AUTH_SUCCESS',
+              login_success: 'true',
+              type_param: '${type}',
+              instance: '${instance}',
+              token: '${checkData.token}',
+              username: '${user.username}',
+              displayName: '${user.name || user.username}',
+              avatarUrl: '${user.avatarUrl}',
+              acct: '${acct}'
+            };
+            if (window.opener) {
+              window.opener.postMessage(authData, '*');
+              setTimeout(() => {
+                window.close();
+              }, 800);
+            } else {
+              const returnUrl = "${baseUrl}/?login_success=true&type=${type}&instance=" + encodeURIComponent("${instance}") + "&token=" + encodeURIComponent("${checkData.token}") + "&username=" + encodeURIComponent("${user.username}") + "&displayName=" + encodeURIComponent("${user.name || user.username}") + "&avatarUrl=" + encodeURIComponent("${user.avatarUrl}") + "&acct=" + encodeURIComponent("${acct}");
+              window.location.href = returnUrl;
+            }
+          </script>
+        </body>
+      </html>
+    `);
   } catch (error: any) {
     console.error("Misskey/Firefish callback error:", error);
     res.status(500).send(`Authentication failed: ${error.message}`);

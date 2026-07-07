@@ -125,6 +125,86 @@ export default function App() {
     }
   }, []);
 
+  // Listen for login popup postMessage success
+  useEffect(() => {
+    const handleOAuthMessage = (event: MessageEvent) => {
+      // Validate origin is from AI Studio preview or localhost
+      const origin = event.origin;
+      if (!origin.endsWith('.run.app') && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+        return;
+      }
+
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.login_success === 'true') {
+        const type = event.data.type_param as any;
+        const instance = event.data.instance;
+        const token = event.data.token;
+        const username = event.data.username;
+        const displayName = event.data.displayName;
+        const avatarUrl = event.data.avatarUrl;
+        const acct = event.data.acct;
+
+        if (type && instance && token && username && displayName && avatarUrl && acct) {
+          const id = `${type}:${instance}:${username}`;
+          
+          setAccounts((prevAccounts) => {
+            const alreadyExists = prevAccounts.some(acc => acc.id === id);
+            if (alreadyExists) {
+              alert('이미 등록된 계정입니다.');
+              return prevAccounts;
+            }
+
+            const newAccount: Account = {
+              id,
+              type,
+              instanceUrl: instance,
+              accessToken: token,
+              username,
+              displayName,
+              avatarUrl,
+              acct,
+              active: true,
+            };
+            const updatedAccounts = [...prevAccounts, newAccount];
+            localStorage.setItem('astrodeck:accounts', JSON.stringify(updatedAccounts));
+
+            // If first account or no columns, initialize default columns
+            const currentColumnsStr = localStorage.getItem('astrodeck:columns') || localStorage.getItem('pubdeck:columns');
+            let currentColumns: Column[] = [];
+            if (currentColumnsStr) {
+              try { currentColumns = JSON.parse(currentColumnsStr); } catch (_) {}
+            }
+            if (currentColumns.length === 0) {
+              const defaultCols: Column[] = [
+                {
+                  id: 'col-unified-home',
+                  title: '통합 홈 피드',
+                  type: 'unified_home',
+                  accountId: 'all',
+                  width: 'normal',
+                },
+                {
+                  id: 'col-unified-notif',
+                  title: '통합 실시간 알림',
+                  type: 'unified_notifications',
+                  accountId: 'all',
+                  width: 'normal',
+                },
+              ];
+              setColumns(defaultCols);
+              localStorage.setItem('astrodeck:columns', JSON.stringify(defaultCols));
+            }
+
+            alert(`${displayName} (@${username}) 계정이 성공적으로 추가되었습니다!`);
+            return updatedAccounts;
+          });
+        }
+      }
+    };
+
+    window.addEventListener('message', handleOAuthMessage);
+    return () => window.removeEventListener('message', handleOAuthMessage);
+  }, []);
+
   // Save to local storage whenever state changes
   const saveAccounts = (newAccounts: Account[]) => {
     setAccounts(newAccounts);

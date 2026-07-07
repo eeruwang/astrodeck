@@ -131,8 +131,25 @@ export default function AccountManager({
     }
     cleanUrl = cleanUrl.replace(/\/+$/, '');
 
-    // Redirect browser to start dynamic OAuth flow
-    window.location.href = `/api/auth/${type}/start?instance=${encodeURIComponent(cleanUrl)}`;
+    // Open dynamic OAuth flow in a centered popup to bypass iframe-blocking restrictions
+    const width = 600;
+    const height = 750;
+    const left = window.screen.width / 2 - width / 2;
+    const top = window.screen.height / 2 - height / 2;
+    
+    const popup = window.open(
+      `${window.location.origin}/api/auth/${type}/start?instance=${encodeURIComponent(cleanUrl)}&baseUrl=${encodeURIComponent(window.location.origin)}`,
+      'astrodeck_oauth_popup',
+      `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
+    );
+
+    setIsLoading(false); // Reset loading state since popup is open
+
+    if (!popup) {
+      setError('팝업이 차단되었습니다! 브라우저 설정에서 이 사이트의 팝업 창을 허용해 주세요.');
+    } else {
+      setSuccessMsg('인증 팝업창이 열렸습니다. 팝업창에서 로그인을 완료해 주세요.');
+    }
   };
 
   const handleExportBackup = () => {
