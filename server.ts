@@ -103,13 +103,16 @@ app.get("/api/auth/:platform/start", async (req, res, next) => {
 
     const instance = cleanInstanceUrl(instanceQuery);
     
-    // Support frontend-supplied baseUrl
-    const baseUrlQuery = req.query.baseUrl as string;
-    const baseUrl = baseUrlQuery ? decodeURIComponent(baseUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
-    const redirectUri = `${baseUrl}/api/callback/mastodon`;
+    // The backend URL where callback should land (always this backend container)
+    const backendBaseUrl = getBaseUrl(req);
+    const redirectUri = `${backendBaseUrl}/api/callback/mastodon`;
 
-    // Retrieve or register dynamic application credentials (keyed by instance and baseUrl to support multiple environments)
-    const appKey = `${instance}:${baseUrl}`;
+    // The client frontend URL where the user should be returned (e.g. Cloudflare Workers, localhost, or this backend itself)
+    const frontendUrlQuery = req.query.frontendUrl as string;
+    const frontendUrl = frontendUrlQuery ? decodeURIComponent(frontendUrlQuery).replace(/\/+$/, "") : backendBaseUrl;
+
+    // Retrieve or register dynamic application credentials (keyed by instance and backendBaseUrl)
+    const appKey = `${instance}:${backendBaseUrl}`;
     let client = mastodonApps[appKey] || mastodonApps[instance];
     
     if (!client) {
@@ -122,7 +125,7 @@ app.get("/api/auth/:platform/start", async (req, res, next) => {
           client_name: "AstroDeck",
           redirect_uris: redirectUri,
           scopes: "read write follow",
-          website: baseUrl,
+          website: frontendUrl,
         }),
       });
 
@@ -140,8 +143,8 @@ app.get("/api/auth/:platform/start", async (req, res, next) => {
       saveMastodonApps();
     }
 
-    // State encodes the target instance, platform, and baseUrl so we know where to complete the callback
-    const state = encodeURIComponent(JSON.stringify({ instance, type: platform, baseUrl }));
+    // State encodes the target instance, platform, and frontendUrl so we know where to send user after callback
+    const state = encodeURIComponent(JSON.stringify({ instance, type: platform, frontendUrl, backendBaseUrl }));
     const authUrl = `${instance}/oauth/authorize?client_id=${client.client_id}&redirect_uri=${encodeURIComponent(
       redirectUri
     )}&response_type=code&scope=read+write+follow&state=${state}`;
@@ -164,12 +167,20 @@ app.get("/api/callback/mastodon", async (req, res) => {
       return;
     }
 
-    const state = JSON.parse(decodeURIComponent(stateStr)) as { instance: string; type?: string; baseUrl?: string };
+    const state = JSON.parse(decodeURIComponent(stateStr)) as { 
+      instance: string; 
+      type?: string; 
+      baseUrl?: string; 
+      frontendUrl?: string; 
+      backendBaseUrl?: string; 
+    };
     const instance = cleanInstanceUrl(state.instance);
     const type = state.type || "mastodon";
-    const baseUrl = state.baseUrl || getBaseUrl(req);
     
-    const appKey = `${instance}:${baseUrl}`;
+    const backendBaseUrl = state.backendBaseUrl || state.baseUrl || getBaseUrl(req);
+    const frontendUrl = state.frontendUrl || state.baseUrl || getBaseUrl(req);
+    
+    const appKey = `${instance}:${backendBaseUrl}`;
     const client = mastodonApps[appKey] || mastodonApps[instance];
 
     if (!client) {
@@ -177,7 +188,7 @@ app.get("/api/callback/mastodon", async (req, res) => {
       return;
     }
 
-    const redirectUri = `${baseUrl}/api/callback/mastodon`;
+    const redirectUri = `${backendBaseUrl}/api/callback/mastodon`;
 
     // Exchange authorization code for access token
     const tokenRes = await fetch(`${instance}/oauth/token`, {
@@ -292,7 +303,7 @@ app.get("/api/callback/mastodon", async (req, res) => {
                 window.close();
               }, 800);
             } else {
-              const returnUrl = "${baseUrl}/?login_success=true&type=${type}&instance=" + encodeURIComponent("${instance}") + "&token=" + encodeURIComponent("${accessToken}") + "&username=" + encodeURIComponent("${userData.username}") + "&displayName=" + encodeURIComponent("${userData.display_name || userData.username}") + "&avatarUrl=" + encodeURIComponent("${userData.avatar}") + "&acct=" + encodeURIComponent("${acct}");
+              const returnUrl = "${frontendUrl}/?login_success=true&type=${type}&instance=" + encodeURIComponent("${instance}") + "&token=" + encodeURIComponent("${accessToken}") + "&username=" + encodeURIComponent("${userData.username}") + "&displayName=" + encodeURIComponent("${userData.display_name || userData.username}") + "&avatarUrl=" + encodeURIComponent("${userData.avatar}") + "&acct=" + encodeURIComponent("${acct}");
               window.location.href = returnUrl;
             }
           </script>
@@ -321,15 +332,19 @@ app.get("/api/auth/:platform/start", (req, res, next) => {
 
     const instance = cleanInstanceUrl(instanceQuery);
     
-    // Support frontend-supplied baseUrl
-    const baseUrlQuery = req.query.baseUrl as string;
-    const baseUrl = baseUrlQuery ? decodeURIComponent(baseUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
+    // The backend URL where callback should land (always this backend container)
+    const backendBaseUrl = getBaseUrl(req);
+    
+    // The client frontend URL where the user should be returned (e.g. Cloudflare Workers, localhost, or this backend itself)
+    const frontendUrlQuery = req.query.frontendUrl as string;
+    const frontendUrl = frontendUrlQuery ? decodeURIComponent(frontendUrlQuery).replace(/\/+$/, "") : backendBaseUrl;
+
     const sessionId = Math.random().toString(36).substring(2, 15);
 
-    // Build call back query params containing instance details, type, and baseUrl
-    const callbackUrl = `${baseUrl}/api/callback/misskey?instance=${encodeURIComponent(
+    // Build callback URL pointing back to our backend, carrying the final frontendUrl
+    const callbackUrl = `${backendBaseUrl}/api/callback/misskey?instance=${encodeURIComponent(
       instance
-    )}&session=${sessionId}&type=${platform}&baseUrl=${encodeURIComponent(baseUrl)}`;
+    )}&session=${sessionId}&type=${platform}&frontendUrl=${encodeURIComponent(frontendUrl)}`;
 
     const authUrl = `${instance}/miauth/${sessionId}?name=AstroDeck&permission=read:account,write:notes,drive&callback=${encodeURIComponent(
       callbackUrl
@@ -356,9 +371,9 @@ app.get("/api/callback/misskey", async (req, res) => {
 
     const instance = cleanInstanceUrl(instanceQuery);
     
-    // Support frontend-supplied baseUrl in callback
-    const baseUrlQuery = req.query.baseUrl as string;
-    const baseUrl = baseUrlQuery ? decodeURIComponent(baseUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
+    // Support frontend-supplied frontendUrl or baseUrl in callback
+    const frontendUrlQuery = (req.query.frontendUrl || req.query.baseUrl) as string;
+    const frontendUrl = frontendUrlQuery ? decodeURIComponent(frontendUrlQuery).replace(/\/+$/, "") : getBaseUrl(req);
 
     // Check with the instance to retrieve the authorized token
     const checkRes = await fetch(`${instance}/api/miauth/${session}/check`, {
@@ -458,7 +473,7 @@ app.get("/api/callback/misskey", async (req, res) => {
                 window.close();
               }, 800);
             } else {
-              const returnUrl = "${baseUrl}/?login_success=true&type=${type}&instance=" + encodeURIComponent("${instance}") + "&token=" + encodeURIComponent("${checkData.token}") + "&username=" + encodeURIComponent("${user.username}") + "&displayName=" + encodeURIComponent("${user.name || user.username}") + "&avatarUrl=" + encodeURIComponent("${user.avatarUrl}") + "&acct=" + encodeURIComponent("${acct}");
+              const returnUrl = "${frontendUrl}/?login_success=true&type=${type}&instance=" + encodeURIComponent("${instance}") + "&token=" + encodeURIComponent("${checkData.token}") + "&username=" + encodeURIComponent("${user.username}") + "&displayName=" + encodeURIComponent("${user.name || user.username}") + "&avatarUrl=" + encodeURIComponent("${user.avatarUrl}") + "&acct=" + encodeURIComponent("${acct}");
               window.location.href = returnUrl;
             }
           </script>

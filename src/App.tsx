@@ -128,9 +128,18 @@ export default function App() {
   // Listen for login popup postMessage success
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
-      // Validate origin is from AI Studio preview or localhost
+      // Validate origin is from AI Studio preview, localhost, or standard static hosting providers (Cloudflare, Github Pages, etc.)
       const origin = event.origin;
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+      const isAllowed = 
+        origin.endsWith('.run.app') || 
+        origin.includes('localhost') || 
+        origin.includes('127.0.0.1') || 
+        origin.includes('workers.dev') || 
+        origin.includes('pages.dev') || 
+        origin.includes('github.io') ||
+        origin.includes('eeruwang.me');
+      
+      if (!isAllowed) {
         return;
       }
 

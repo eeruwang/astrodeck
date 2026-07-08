@@ -32,6 +32,26 @@ export default function AccountManager({
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectedPlatform, setDetectedPlatform] = useState<AccountType | null>(null);
 
+  // External hosting backend configurations (e.g. for Cloudflare Workers/Pages support)
+  const [customBackendUrl, setCustomBackendUrl] = useState(() => {
+    return localStorage.getItem('astrodeck:backend_url') || 'https://ais-pre-pj2ygjbpfa2elruleof7h3-619612250679.asia-east1.run.app';
+  });
+
+  const getBackendUrl = () => {
+    const origin = window.location.origin;
+    // Standard AI Studio URL or native local dev container (uses itself as backend)
+    if (origin.endsWith('.run.app') || origin.includes('localhost:3000') || origin.includes('127.0.0.1:3000')) {
+      return origin;
+    }
+    return customBackendUrl.replace(/\/+$/, "");
+  };
+
+  const handleBackendUrlChange = (url: string) => {
+    const clean = url.trim();
+    setCustomBackendUrl(clean);
+    localStorage.setItem('astrodeck:backend_url', clean);
+  };
+
   React.useEffect(() => {
     const trimmed = instanceUrl.trim();
     const hasDot = trimmed.includes('.');
@@ -47,7 +67,8 @@ export default function AccountManager({
       setIsDetecting(true);
       setError(null);
       try {
-        const response = await fetch(`/api/detect-platform?instance=${encodeURIComponent(trimmed)}`);
+        const backend = getBackendUrl();
+        const response = await fetch(`${backend}/api/detect-platform?instance=${encodeURIComponent(trimmed)}`);
         if (response.ok) {
           const data = await response.json();
           if (data.platform) {
@@ -63,7 +84,7 @@ export default function AccountManager({
     }, 600); // 600ms debounce
 
     return () => clearTimeout(delayDebounceFn);
-  }, [instanceUrl]);
+  }, [instanceUrl, customBackendUrl]);
 
   // Common public instances to suggest
   const suggestions = type === 'mastodon' 
@@ -137,8 +158,9 @@ export default function AccountManager({
     const left = window.screen.width / 2 - width / 2;
     const top = window.screen.height / 2 - height / 2;
     
+    const backend = getBackendUrl();
     const popup = window.open(
-      `${window.location.origin}/api/auth/${type}/start?instance=${encodeURIComponent(cleanUrl)}&baseUrl=${encodeURIComponent(window.location.origin)}`,
+      `${backend}/api/auth/${type}/start?instance=${encodeURIComponent(cleanUrl)}&frontendUrl=${encodeURIComponent(window.location.origin)}`,
       'astrodeck_oauth_popup',
       `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
     );
@@ -523,6 +545,40 @@ export default function AccountManager({
             ))}
           </div>
         )}
+      </div>
+
+      {/* 외부 호스팅 API 설정 섹션 */}
+      <div className="bg-slate-50 rounded-2xl border border-slate-200/80 p-5 shadow-3xs flex flex-col gap-4" id="external-hosting-api-section">
+        <div className="text-left">
+          <h4 className="text-xs font-bold text-slate-800 tracking-tight flex items-center gap-1.5 font-mono">
+            <Key className="w-4 h-4 text-orange-500" />
+            외부 호스팅 연동 API 설정 (Cloudflare Workers 등)
+          </h4>
+          <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+            AstroDeck을 Cloudflare Workers, Pages, GitHub Pages와 같은 외부 정적 호스팅 사이트에 올린 경우, OAuth 로그인을 처리할 수 있는 백엔드 API 서버 URL이 필요합니다. 아래에 이 앱의 Cloud Run 백엔드 주소를 입력해 두면, 어느 사이트에서나 로그인 및 연동 기능을 안전하게 통합하여 사용할 수 있습니다.
+          </p>
+        </div>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="flex-1">
+            <input
+              type="text"
+              value={customBackendUrl}
+              onChange={(e) => handleBackendUrlChange(e.target.value)}
+              placeholder="https://your-astrodeck-api-server.run.app"
+              className="w-full px-3.5 py-2.5 text-xs bg-white text-slate-800 border border-slate-200 rounded-xl focus:outline-hidden focus:border-orange-500 font-mono shadow-3xs"
+            />
+          </div>
+          <span className={`text-[10px] px-2.5 py-1.5 rounded-lg border font-bold shrink-0 self-start sm:self-auto flex items-center gap-1 ${
+            window.location.origin.includes('workers.dev') || window.location.origin.includes('pages.dev')
+              ? 'bg-amber-500/10 text-amber-700 border-amber-500/20'
+              : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20'
+          }`}>
+            <Activity className="w-3 h-3" />
+            {window.location.origin.includes('workers.dev') || window.location.origin.includes('pages.dev')
+              ? '외부 정적 호스팅 활성화됨' 
+              : '통합 API 모드 동작 중'}
+          </span>
+        </div>
       </div>
 
       {/* 백업 및 복원 섹션 */}
